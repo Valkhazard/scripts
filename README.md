@@ -1,2 +1,0 @@
-# scripts
-Scripts para BAU

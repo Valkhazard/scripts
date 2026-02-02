@@ -12,6 +12,7 @@ import subprocess
 import math
 import re
 import hashlib
+import time
 
 
 RUTA_PRINCIPAL = r"C:\Users\user\OneDrive\Documentos\Cuenta de cobro Amorchis"
@@ -207,6 +208,29 @@ def agregar_espacio_entre_imagenes(doc, espacio_cm=0.3):
     """agrega un pequeno espacio entre imagenes"""
     p = doc.add_paragraph()
     p.space_after = Pt(espacio_cm * 28.35)  # convertir cm a puntos
+
+def copiar_archivo_con_reintentos(origen, destino, max_intentos=3, espera_segundos=1):
+    """
+    Copia un archivo con reintentos en caso de error de permisos.
+    Útil cuando el archivo puede estar siendo usado por otro proceso.
+    """
+    for intento in range(max_intentos):
+        try:
+            shutil.copy2(origen, destino)
+            return True
+        except PermissionError as e:
+            if intento < max_intentos - 1:
+                print(f"    Advertencia: El archivo está en uso. Reintentando en {espera_segundos} segundo(s)... ({intento + 1}/{max_intentos})")
+                time.sleep(espera_segundos)
+            else:
+                print(f"    ERROR: No se pudo copiar el archivo después de {max_intentos} intentos.")
+                print(f"    El archivo {origen} puede estar abierto en Word u otro programa.")
+                print(f"    Por favor, cierra el archivo e intenta copiarlo manualmente a: {destino}")
+                return False
+        except Exception as e:
+            print(f"    ERROR al copiar archivo: {e}")
+            return False
+    return False
 
 def obtener_imagenes_existentes_en_documento(doc):
     """
@@ -641,9 +665,30 @@ def procesar_texto_con_links(paragraph, texto):
         if texto_restante:
             paragraph.add_run(texto_restante)
 
+def ordenar_carpetas_numericamente(lista_carpetas):
+    """
+    Ordena las carpetas numéricamente basándose en el número después de 'Obligación'.
+    Ejemplo: 'Obligación 1', 'Obligación 2', 'Obligación 10' -> 1, 2, 10 (no 1, 10, 2)
+    """
+    def extraer_numero(carpeta):
+        # Buscar el patrón "Obligación" seguido de un número
+        match = re.search(r'Obligaci[oó]n\s*(\d+)', carpeta, re.IGNORECASE)
+        if match:
+            # Retornar el número como entero para ordenamiento numérico
+            return int(match.group(1))
+        else:
+            # Si no tiene número, ponerlo al final
+            return float('inf')
+    
+    # Ordenar usando la función de extracción de número
+    return sorted(lista_carpetas, key=extraer_numero)
+
 # Obtener lista de carpetas
 carpetas = [d for d in os.listdir(RUTA_PRINCIPAL)
             if os.path.isdir(os.path.join(RUTA_PRINCIPAL, d)) and d not in ['WORD', 'PDF']]
+
+# Ordenar carpetas numéricamente
+carpetas = ordenar_carpetas_numericamente(carpetas)
 
 carpetas_no_procesadas = []
 carpetas_sin_imagenes_para_agregar = []
@@ -702,71 +747,277 @@ for carpeta in carpetas:
             # Guardar y copiar siempre, incluso si no se agregaron imagenes
             doc.save(ruta_word)
             print(f"  Documento guardado: {ruta_word}")
-            shutil.copy2(ruta_word, ruta_word_copia)
-            print(f"  Copia creada en: {ruta_word_copia}")
+            if copiar_archivo_con_reintentos(ruta_word, ruta_word_copia):
+                print(f"  Copia creada en: {ruta_word_copia}")
         except Exception as e:
             print(f"  ERROR al procesar documento existente {nombre_word}: {e}")
             import traceback
             traceback.print_exc()
         continue
 
-    # Si no hay imagenes, preguntar si quiere crear documento vacio
+    # Si no hay imagenes, preguntar titulo, comentario y links (siempre se ofrece la opción)
     if not imagenes:
         print(f"\n[INFO] Carpeta vacia (sin imagenes): {carpeta}")
-        crear_doc_vacio = input("  ¿Deseas crear un documento con titulo y comentario para esta carpeta? (s/N/omitir): ").strip().lower()
+        print("  Se te preguntara titulo, comentario y links. Puedes omitir la carpeta en cualquier paso.")
         
-        if crear_doc_vacio in ['omitir', 'skip', 'o']:
-            print(f"  ✓ Carpeta omitida: {carpeta}")
-            continue
+        # Usar el nombre de la carpeta como título por defecto
+        titulo_default = carpeta
+        titulo = None
+        comentario = None
+        links = []
+        cambiar_titulo = ''
+        agregar_links = ''
+        confirmar = ''
         
-        if crear_doc_vacio == 's':
-            # Usar el nombre de la carpeta como título por defecto
-            titulo_default = carpeta
-            
-            # Bucle para permitir corrección del título
+        # Bucle principal para permitir navegación hacia atrás
+        while True:
+            # Paso 1: Título
             while True:
-                cambiar_titulo = input(f"  Titulo por defecto: {titulo_default}\n  ¿Deseas cambiar el titulo? (s/N/omitir): ").strip().lower()
+                if titulo is None:
+                    cambiar_titulo = input(f"  Titulo por defecto: {titulo_default}\n  ¿Deseas cambiar el titulo? (s/N/omitir/atras): ").strip().lower()
+                else:
+                    cambiar_titulo = input(f"  Titulo actual: {titulo}\n  ¿Deseas cambiar el titulo? (s/N/omitir/atras): ").strip().lower()
                 
                 if cambiar_titulo in ['omitir', 'skip', 'o']:
                     print(f"  ✓ Carpeta omitida: {carpeta}")
                     break
                 
+                if cambiar_titulo in ['atras', 'back', 'b']:
+                    # Volver a la pregunta anterior (crear documento)
+                    break
+                
                 if cambiar_titulo == 's':
-                    titulo = input("  Ingresa el nuevo titulo (o 'atras' para volver): ").strip()
-                    if titulo.lower() in ['atras', 'back', 'b']:
+                    titulo_input = input("  Ingresa el nuevo titulo (o 'atras' para volver): ").strip()
+                    if titulo_input.lower() in ['atras', 'back', 'b']:
                         continue  # Volver a preguntar
-                    # Si el usuario no ingresa nada, usar el nombre de la carpeta
-                    if not titulo:
-                        titulo = titulo_default
+                    titulo = titulo_input if titulo_input else titulo_default
                     break
                 else:
                     titulo = titulo_default
                     break
             
-            # Si se omitió, continuar con la siguiente carpeta
             if cambiar_titulo in ['omitir', 'skip', 'o']:
-                continue
-            
-            # Bucle para permitir corrección del comentario
-            while True:
-                comentario = input("  Comentario para el documento (o 'atras' para volver al titulo): ").strip()
-                if comentario.lower() in ['atras', 'back', 'b']:
-                    # Volver a pedir título
-                    continue
+                break
+            if cambiar_titulo in ['atras', 'back', 'b']:
                 break
             
-            # Preguntar si necesita agregar links
-            agregar_links = input("  ¿Deseas agregar links? (s/N/omitir): ").strip().lower()
+            # Paso 2: Comentario
+            while True:
+                comentario_input = input(f"  Comentario para el documento (o 'atras' para volver al titulo): ").strip()
+                if comentario_input.lower() in ['atras', 'back', 'b']:
+                    break  # Volver al título
+                comentario = comentario_input
+                break
+            
+            if comentario_input.lower() in ['atras', 'back', 'b']:
+                continue  # Volver al paso del título
+            
+            # Paso 3: Links
+            while True:
+                agregar_links = input("  ¿Deseas agregar links? (s/N/omitir/atras): ").strip().lower()
+                
+                if agregar_links in ['omitir', 'skip', 'o']:
+                    print(f"  ✓ Carpeta omitida: {carpeta}")
+                    break
+                
+                if agregar_links in ['atras', 'back', 'b']:
+                    break  # Volver al comentario
+                
+                if agregar_links == 's':
+                    print("  Puedes pegar todos los links de una vez desde WhatsApp (Ctrl+V):")
+                    print("  O ingresar uno por uno (presiona Enter sin texto para terminar):")
+                    texto_links = input("    Links (o 'atras' para volver): ").strip()
+                    
+                    if texto_links.lower() in ['atras', 'back', 'b']:
+                        continue  # Volver a preguntar sobre links
+                    
+                    if texto_links:
+                        links_procesados = procesar_links_pegados(texto_links)
+                        links.extend(links_procesados)
+                        
+                        if links_procesados:
+                            print(f"    ✓ Se detectaron {len(links_procesados)} link(s):")
+                            for idx, link in enumerate(links_procesados[:3], 1):
+                                print(f"      {idx}. {link[:60]}{'...' if len(link) > 60 else ''}")
+                            if len(links_procesados) > 3:
+                                print(f"      ... y {len(links_procesados) - 3} más")
+                        else:
+                            print("    No se detectaron links automáticamente. Modo manual:")
+                            while True:
+                                link = input("      Link (o 'atras' para volver): ").strip()
+                                if link.lower() in ['atras', 'back', 'b']:
+                                    break
+                                if not link:
+                                    break
+                                links_procesados = procesar_links_pegados(link)
+                                links.extend(links_procesados)
+                    else:
+                        while True:
+                            link = input("    Link (o 'atras' para volver): ").strip()
+                            if link.lower() in ['atras', 'back', 'b']:
+                                break
+                            if not link:
+                                break
+                            links_procesados = procesar_links_pegados(link)
+                            links.extend(links_procesados)
+                    
+                    links = list(dict.fromkeys(links))
+                    break
+                else:
+                    links = []
+                    break
+            
+            if agregar_links in ['omitir', 'skip', 'o']:
+                break
+            if agregar_links in ['atras', 'back', 'b']:
+                continue  # Volver al comentario
+            
+            # Paso 4: Confirmación
+            print(f"\n  Resumen del documento:")
+            print(f"    Titulo: {titulo}")
+            print(f"    Comentario: {comentario[:50]}{'...' if len(comentario) > 50 else ''}")
+            print(f"    Links: {len(links)}")
+            
+            confirmar = input("\n  ¿Confirmar y crear el documento? (s/N/omitir/atras): ").strip().lower()
+            
+            if confirmar in ['omitir', 'skip', 'o']:
+                print(f"  ✓ Carpeta omitida: {carpeta}")
+                break
+            
+            if confirmar in ['atras', 'back', 'b']:
+                continue  # Volver a preguntar sobre links
+            
+            if confirmar == 's':
+                break  # Continuar con la creación del documento
+            else:
+                print(f"  ✓ Documento no creado para: {carpeta}")
+                break
+        
+        if cambiar_titulo in ['omitir', 'skip', 'o', 'atras', 'back', 'b'] or agregar_links in ['omitir', 'skip', 'o'] or confirmar in ['omitir', 'skip', 'o']:
+            continue
+        if confirmar != 's':
+            continue
+        
+        # Crear documento (carpeta vacia)
+        doc = Document()
+        sections = doc.sections
+        for section in sections:
+            section.top_margin = Cm(MARGEN_VERTICAL_CM)
+            section.bottom_margin = Cm(MARGEN_VERTICAL_CM)
+            section.left_margin = Cm(MARGEN_HORIZONTAL_CM)
+            section.right_margin = Cm(MARGEN_HORIZONTAL_CM)
+        
+        # Agregar titulo
+        if titulo:
+            doc.add_heading(titulo, 0)
+        
+        # Agregar comentario
+        if comentario and comentario.strip():
+            p_comentario = doc.add_paragraph()
+            # Procesar comentario para detectar links automaticamente
+            procesar_texto_con_links(p_comentario, comentario)
+            # Aplicar formato a todos los runs del comentario (excepto hipervinculos)
+            for run in p_comentario.runs:
+                # Verificar si el run contiene un hipervinculo
+                if not run._element.xpath('.//w:hyperlink'):
+                    run.font.name = 'Arial Black'
+                    run.font.size = Pt(16)
+            p_comentario.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p_comentario.paragraph_format.space_after = Pt(14)
+        
+        # Agregar links si los hay
+        if links:
+            doc.add_paragraph()  # Espacio
+            p_links = doc.add_paragraph()
+            p_links.add_run("Links:").bold = True
+            p_links.paragraph_format.space_after = Pt(6)
+            
+            for link in links:
+                p_link = doc.add_paragraph()
+                p_link.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                agregar_hipervinculo(p_link, link, link)
+                p_link.paragraph_format.space_after = Pt(4)
+        
+        doc.save(ruta_word)
+        print(f"  Documento Word creado: {ruta_word}")
+        if copiar_archivo_con_reintentos(ruta_word, ruta_word_copia):
+            print(f"  Copia creada en: {ruta_word_copia}")
+        carpetas_vacias_procesadas.append(carpeta)
+        continue  # Siguiente carpeta; no ejecutar bloque "con imagenes"
+
+    # crear nuevo documento en la subcarpeta (con imagenes)
+    print(f"\n[INFO] Carpeta con imagenes: {carpeta}")
+    print(f"  Imagenes encontradas: {len(imagenes)}")
+    
+    # Usar el nombre de la carpeta como título por defecto
+    titulo_default = carpeta
+    titulo = None
+    comentario = None
+    links = []
+    cambiar_titulo = ''
+    agregar_links = ''
+    confirmar = ''
+    
+    # Bucle principal para permitir navegación hacia atrás
+    while True:
+        # Paso 1: Título
+        while True:
+            if titulo is None:
+                cambiar_titulo = input(f"  Titulo por defecto: {titulo_default}\n  ¿Deseas cambiar el titulo? (s/N/omitir/atras): ").strip().lower()
+            else:
+                cambiar_titulo = input(f"  Titulo actual: {titulo}\n  ¿Deseas cambiar el titulo? (s/N/omitir/atras): ").strip().lower()
+            
+            if cambiar_titulo in ['omitir', 'skip', 'o']:
+                print(f"  ✓ Carpeta omitida: {carpeta}")
+                break
+            
+            if cambiar_titulo in ['atras', 'back', 'b']:
+                # No hay paso anterior, solo omitir
+                print(f"  ✓ Carpeta omitida: {carpeta}")
+                break
+            
+            if cambiar_titulo == 's':
+                titulo_input = input("  Ingresa el nuevo titulo (o 'atras' para volver): ").strip()
+                if titulo_input.lower() in ['atras', 'back', 'b']:
+                    continue  # Volver a preguntar
+                titulo = titulo_input if titulo_input else titulo_default
+                break
+            else:
+                titulo = titulo_default
+                break
+        
+        if cambiar_titulo in ['omitir', 'skip', 'o', 'atras', 'back', 'b']:
+            break
+        
+        # Paso 2: Comentario
+        while True:
+            comentario_input = input(f"  Comentario para el documento (o 'atras' para volver al titulo): ").strip()
+            if comentario_input.lower() in ['atras', 'back', 'b']:
+                break  # Volver al título
+            comentario = comentario_input
+            break
+        
+        if comentario_input.lower() in ['atras', 'back', 'b']:
+            continue  # Volver al paso del título
+        
+        # Paso 3: Links
+        while True:
+            agregar_links = input("  ¿Deseas agregar links? (s/N/omitir/atras): ").strip().lower()
             
             if agregar_links in ['omitir', 'skip', 'o']:
                 print(f"  ✓ Carpeta omitida: {carpeta}")
-                continue
+                break
             
-            links = []
+            if agregar_links in ['atras', 'back', 'b']:
+                break  # Volver al comentario
+            
             if agregar_links == 's':
                 print("  Puedes pegar todos los links de una vez desde WhatsApp (Ctrl+V):")
                 print("  O ingresar uno por uno (presiona Enter sin texto para terminar):")
-                texto_links = input("    Links: ").strip()
+                texto_links = input("    Links (o 'atras' para volver): ").strip()
+                
+                if texto_links.lower() in ['atras', 'back', 'b']:
+                    continue  # Volver a preguntar sobre links
                 
                 if texto_links:
                     # Procesar links pegados (pueden ser múltiples en una línea)
@@ -785,7 +1036,9 @@ for carpeta in carpetas:
                         # Si no se detectaron, intentar modo uno por uno
                         print("    No se detectaron links automáticamente. Modo manual:")
                         while True:
-                            link = input("      Link: ").strip()
+                            link = input("      Link (o 'atras' para volver): ").strip()
+                            if link.lower() in ['atras', 'back', 'b']:
+                                break
                             if not link:
                                 break
                             links_procesados = procesar_links_pegados(link)
@@ -793,7 +1046,9 @@ for carpeta in carpetas:
                 else:
                     # Modo uno por uno si no se ingresó nada
                     while True:
-                        link = input("    Link: ").strip()
+                        link = input("    Link (o 'atras' para volver): ").strip()
+                        if link.lower() in ['atras', 'back', 'b']:
+                            break
                         if not link:
                             break
                         links_procesados = procesar_links_pegados(link)
@@ -801,163 +1056,42 @@ for carpeta in carpetas:
                 
                 # Eliminar duplicados finales
                 links = list(dict.fromkeys(links))
-            
-            # Crear documento
-            doc = Document()
-            sections = doc.sections
-            for section in sections:
-                section.top_margin = Cm(MARGEN_VERTICAL_CM)
-                section.bottom_margin = Cm(MARGEN_VERTICAL_CM)
-                section.left_margin = Cm(MARGEN_HORIZONTAL_CM)
-                section.right_margin = Cm(MARGEN_HORIZONTAL_CM)
-            
-            # Agregar titulo
-            if titulo:
-                doc.add_heading(titulo, 0)
-            
-            # Agregar comentario
-            if comentario.strip():
-                p_comentario = doc.add_paragraph()
-                # Procesar comentario para detectar links automaticamente
-                procesar_texto_con_links(p_comentario, comentario)
-                # Aplicar formato a todos los runs del comentario (excepto hipervinculos)
-                for run in p_comentario.runs:
-                    # Verificar si el run contiene un hipervinculo
-                    if not run._element.xpath('.//w:hyperlink'):
-                        run.font.name = 'Arial Black'
-                        run.font.size = Pt(16)
-                p_comentario.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                p_comentario.paragraph_format.space_after = Pt(14)
-            
-            # Agregar links si los hay
-            if links:
-                doc.add_paragraph()  # Espacio
-                p_links = doc.add_paragraph()
-                p_links.add_run("Links:").bold = True
-                p_links.paragraph_format.space_after = Pt(6)
-                
-                for link in links:
-                    p_link = doc.add_paragraph()
-                    p_link.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                    agregar_hipervinculo(p_link, link, link)
-                    p_link.paragraph_format.space_after = Pt(4)
-            
-            # Confirmar antes de guardar
-            print(f"\n  Resumen del documento:")
-            print(f"    Titulo: {titulo}")
-            print(f"    Comentario: {comentario[:50]}{'...' if len(comentario) > 50 else ''}")
-            print(f"    Links: {len(links)}")
-            
-            confirmar = input("\n  ¿Confirmar y crear el documento? (s/N/omitir): ").strip().lower()
-            
-            if confirmar in ['omitir', 'skip', 'o']:
-                print(f"  ✓ Carpeta omitida: {carpeta}")
-                continue
-            elif confirmar != 's':
-                print(f"  ✓ Documento no creado para: {carpeta}")
-                continue
-            
-            doc.save(ruta_word)
-            print(f"  Documento Word creado: {ruta_word}")
-            shutil.copy2(ruta_word, ruta_word_copia)
-            print(f"  Copia creada en: {ruta_word_copia}")
-            carpetas_vacias_procesadas.append(carpeta)
-        else:
-            print(f"  Carpeta omitida: {carpeta}")
-        continue
-
-    # crear nuevo documento en la subcarpeta (con imagenes)
-    print(f"\n[INFO] Carpeta con imagenes: {carpeta}")
-    print(f"  Imagenes encontradas: {len(imagenes)}")
-    
-    # Usar el nombre de la carpeta como título por defecto
-    titulo_default = carpeta
-    
-    # Bucle para permitir corrección del título
-    while True:
-        cambiar_titulo = input(f"  Titulo por defecto: {titulo_default}\n  ¿Deseas cambiar el titulo? (s/N/omitir): ").strip().lower()
+                break
+            else:
+                links = []
+                break
         
-        if cambiar_titulo in ['omitir', 'skip', 'o']:
+        if agregar_links in ['omitir', 'skip', 'o']:
+            break
+        if agregar_links in ['atras', 'back', 'b']:
+            continue  # Volver al comentario
+        
+        # Paso 4: Confirmación
+        print(f"\n  Resumen del documento:")
+        print(f"    Titulo: {titulo}")
+        print(f"    Comentario: {comentario[:50]}{'...' if len(comentario) > 50 else ''}")
+        print(f"    Links: {len(links)}")
+        print(f"    Imagenes a procesar: {len(imagenes)}")
+        
+        confirmar = input("\n  ¿Confirmar y crear el documento? (s/N/omitir/atras): ").strip().lower()
+        
+        if confirmar in ['omitir', 'skip', 'o']:
             print(f"  ✓ Carpeta omitida: {carpeta}")
             break
         
-        if cambiar_titulo == 's':
-            titulo = input("  Ingresa el nuevo titulo (o 'atras' para volver): ").strip()
-            if titulo.lower() in ['atras', 'back', 'b']:
-                continue  # Volver a preguntar
-            # Si el usuario no ingresa nada, usar el nombre de la carpeta
-            if not titulo:
-                titulo = titulo_default
-            break
+        if confirmar in ['atras', 'back', 'b']:
+            continue  # Volver a preguntar sobre links
+        
+        if confirmar == 's':
+            break  # Continuar con la creación del documento
         else:
-            titulo = titulo_default
+            print(f"  ✓ Documento no creado para: {carpeta}")
             break
     
-    # Si se omitió, continuar con la siguiente carpeta
-    if cambiar_titulo in ['omitir', 'skip', 'o']:
+    if cambiar_titulo in ['omitir', 'skip', 'o', 'atras', 'back', 'b'] or agregar_links in ['omitir', 'skip', 'o'] or confirmar in ['omitir', 'skip', 'o']:
         continue
-    
-    # Bucle para permitir corrección del comentario
-    while True:
-        comentario = input("  Comentario para el documento (o 'atras' para volver al titulo): ").strip()
-        if comentario.lower() in ['atras', 'back', 'b']:
-            # Volver a pedir título - necesitamos reiniciar el bucle del título
-            # Por simplicidad, solo permitimos volver una vez
-            cambiar_titulo = input(f"  Titulo por defecto: {titulo_default}\n  ¿Deseas cambiar el titulo? (s/N): ").strip().lower()
-            if cambiar_titulo == 's':
-                titulo = input("  Ingresa el nuevo titulo: ").strip()
-                if not titulo:
-                    titulo = titulo_default
-            else:
-                titulo = titulo_default
-            continue
-        break
-    
-    # Preguntar si necesita agregar links
-    agregar_links = input("  ¿Deseas agregar links? (s/N/omitir): ").strip().lower()
-    
-    if agregar_links in ['omitir', 'skip', 'o']:
-        print(f"  ✓ Carpeta omitida: {carpeta}")
+    if confirmar != 's':
         continue
-    links = []
-    if agregar_links == 's':
-        print("  Puedes pegar todos los links de una vez desde WhatsApp (Ctrl+V):")
-        print("  O ingresar uno por uno (presiona Enter sin texto para terminar):")
-        texto_links = input("    Links: ").strip()
-        
-        if texto_links:
-            # Procesar links pegados (pueden ser múltiples en una línea)
-            links_procesados = procesar_links_pegados(texto_links)
-            links.extend(links_procesados)
-            
-            # Si se detectaron links, mostrarlos
-            if links_procesados:
-                print(f"    ✓ Se detectaron {len(links_procesados)} link(s):")
-                # Mostrar los primeros 3 links como ejemplo
-                for idx, link in enumerate(links_procesados[:3], 1):
-                    print(f"      {idx}. {link[:60]}{'...' if len(link) > 60 else ''}")
-                if len(links_procesados) > 3:
-                    print(f"      ... y {len(links_procesados) - 3} más")
-            else:
-                # Si no se detectaron, intentar modo uno por uno
-                print("    No se detectaron links automáticamente. Modo manual:")
-                while True:
-                    link = input("      Link: ").strip()
-                    if not link:
-                        break
-                    links_procesados = procesar_links_pegados(link)
-                    links.extend(links_procesados)
-        else:
-            # Modo uno por uno si no se ingresó nada
-            while True:
-                link = input("    Link: ").strip()
-                if not link:
-                    break
-                links_procesados = procesar_links_pegados(link)
-                links.extend(links_procesados)
-        
-        # Eliminar duplicados finales
-        links = list(dict.fromkeys(links))
 
     doc = Document()
     sections = doc.sections
@@ -972,7 +1106,7 @@ for carpeta in carpetas:
         doc.add_heading(titulo, 0)
     
     # Agregar comentario
-    if comentario.strip():
+    if comentario and comentario.strip():
         p_comentario = doc.add_paragraph()
         # Procesar comentario para detectar links automaticamente
         procesar_texto_con_links(p_comentario, comentario)
@@ -998,22 +1132,6 @@ for carpeta in carpetas:
             agregar_hipervinculo(p_link, link, link)
             p_link.paragraph_format.space_after = Pt(4)
     
-    # Confirmar antes de procesar imágenes y guardar
-    print(f"\n  Resumen del documento:")
-    print(f"    Titulo: {titulo}")
-    print(f"    Comentario: {comentario[:50]}{'...' if len(comentario) > 50 else ''}")
-    print(f"    Links: {len(links)}")
-    print(f"    Imagenes a procesar: {len(imagenes)}")
-    
-    confirmar = input("\n  ¿Confirmar y crear el documento? (s/N/omitir): ").strip().lower()
-    
-    if confirmar in ['omitir', 'skip', 'o']:
-        print(f"  ✓ Carpeta omitida: {carpeta}")
-        continue
-    elif confirmar != 's':
-        print(f"  ✓ Documento no creado para: {carpeta}")
-        continue
-    
     # Agregar imagenes
     total_imgs = len(imagenes)
     print(f"  Procesando {total_imgs} imagenes...")
@@ -1022,8 +1140,8 @@ for carpeta in carpetas:
     
     doc.save(ruta_word)
     print(f"  Documento Word creado: {ruta_word}")
-    shutil.copy2(ruta_word, ruta_word_copia)
-    print(f"  Copia creada en: {ruta_word_copia}")
+    if copiar_archivo_con_reintentos(ruta_word, ruta_word_copia):
+        print(f"  Copia creada en: {ruta_word_copia}")
 
 # convertir Word a PDF
 print("\n" + "="*60)
